@@ -454,17 +454,14 @@ fn oci_spec(
         }));
     }
 
-    // Host directories this sandbox alone gets. Checked here rather than in
-    // the API so a caller and a template answer to the same list: a mount is
-    // a hole in the same wall `ro_binds` is.
+    // Host directories this sandbox alone gets. The source is not checked
+    // against `FORBIDDEN_BINDS`: that list guards a template, which has no
+    // token and no say in what the host runs, while a caller here already
+    // names `volume` -- an arbitrary host path, read-write -- and is trusted
+    // with it. What is checked is the destination, because a mount that
+    // covers the volume or a virtual filesystem is a sandbox that does not
+    // work, and the caller would not find out until much later.
     for m in extra {
-        if let Some(why) = forbidden_bind(&m.source) {
-            bail!(
-                "sandbox asks to mount {}, which is under {why}: that would give it the \
-                 host's own files.",
-                m.source
-            );
-        }
         let dest = m.destination.as_str();
         if !dest.starts_with('/') || dest == "/" || dest.contains("..") {
             bail!("mount destination {dest} must be a plain absolute path");
@@ -706,17 +703,19 @@ mod tests {
     /// itself occupies: a mount over the volume or `/proc` is a sandbox that
     /// will not work, and one over `/etc` is the host's secrets.
     #[test]
-    fn a_caller_mount_cannot_reach_the_hosts_files_or_the_volume() {
-        for (source, destination) in [
-            ("/etc", "/run/agent"),
-            ("/srv/share", "/workspace"),
-            ("/srv/share", "/workspace/inside"),
-            ("/srv/share", "/proc/x"),
-            ("/srv/share", "/"),
-            ("/srv/share", "/run/../workspace"),
+    fn a_caller_mount_cannot_cover_the_volume_or_a_virtual_filesystem() {
+        for destination in [
+            "/workspace",
+            "/workspace/inside",
+            "/proc/x",
+            "/sys",
+            "/dev/shm",
+            "/tmp/x",
+            "/",
+            "/run/../workspace",
         ] {
             let asked = crate::proto::Mount {
-                source: source.into(),
+                source: "/srv/share".into(),
                 destination: destination.into(),
                 read_only: true,
             };
@@ -732,8 +731,8 @@ mod tests {
             .unwrap_err()
             .to_string();
             assert!(
-                e.contains("mount") || e.contains("host's own files"),
-                "{source} -> {destination} was allowed: {e}"
+                e.contains("mount destination"),
+                "{destination} was allowed: {e}"
             );
         }
     }
