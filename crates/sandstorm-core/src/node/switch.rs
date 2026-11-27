@@ -137,6 +137,7 @@ mod tests {
 
     fn node(dir: &Path) -> Runtime {
         Runtime::new(RuntimeConfig {
+            host_uds: Default::default(),
             work_dir: dir.join("work"),
             volume_root: dir.join("volumes"),
             // Nothing that could answer, so a preflight of runsc fails here.
@@ -199,6 +200,7 @@ mod tests {
         let mut rt = node(dir.path());
         rt = Runtime::with_backend(
             RuntimeConfig {
+                host_uds: Default::default(),
                 backend: BackendKind::Firecracker,
                 ..rt.config().clone()
             },
@@ -206,6 +208,7 @@ mod tests {
                 bin: "unused".into(),
                 root: dir.path().join("root"),
                 work_dir: dir.path().join("work"),
+                host_uds: Default::default(),
             }),
         )
         .unwrap();

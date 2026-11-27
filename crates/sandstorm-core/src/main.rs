@@ -121,6 +121,17 @@ struct ServeArgs {
     backend_file: Option<PathBuf>,
     #[arg(long, default_value = "runsc")]
     runsc: String,
+    /// What a sandbox may do with the host's unix sockets. `none` keeps a
+    /// unix socket inside the sandbox's own network stack, so nothing
+    /// outside it is reachable. `open` lets a sandbox connect to one that a
+    /// host directory mounted into it holds -- how a host-side service is
+    /// handed to code in the sandbox without giving it a network.
+    ///
+    /// Whatever this says, what a sandbox can reach is what its mounts hold:
+    /// a template that binds no host directory gains nothing from `open`.
+    /// Only the runsc backend has this flag.
+    #[arg(long, default_value = "none")]
+    host_uds: String,
     #[arg(long, default_value = "firecracker")]
     firecracker: String,
     /// The guest kernel for --backend firecracker, an uncompressed vmlinux.
@@ -331,6 +342,7 @@ async fn main() -> Result<()> {
         Cmd::Preflight(a) => {
             let kind: node::BackendKind = a.backend.parse()?;
             let cfg = RuntimeConfig {
+                host_uds: Default::default(),
                 backend: kind,
                 runsc: a.runsc,
                 firecracker: a.firecracker,
@@ -590,6 +602,11 @@ async fn serve(a: ServeArgs) -> Result<()> {
             }
         }
 
+        let host_uds: node::HostUds = a.host_uds.parse().map_err(|e: String| anyhow::anyhow!(e))?;
+        if host_uds != node::HostUds::None && backend != node::BackendKind::Runsc {
+            bail!("--host-uds only applies to the runsc backend");
+        }
+
         let cfg = NodeConfig {
             node_id,
             master_url,
@@ -597,6 +614,7 @@ async fn serve(a: ServeArgs) -> Result<()> {
             token,
             pki_dir: a.pki_dir.join("node"),
             runtime: RuntimeConfig {
+                host_uds,
                 backend,
                 runsc: a.runsc.clone(),
                 runsc_root: a.runsc_root.clone(),

@@ -119,6 +119,51 @@ const RUNSC_TIMEOUT: Duration = Duration::from_secs(20);
 /// Measured at 84 ms on bm, but a large sandbox on a loaded node is slower.
 const RUNSC_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// What a sandbox may do with the host's Unix sockets: runsc's `-host-uds`,
+/// decided by the node operator and applied to every sandbox it starts.
+///
+/// `None` is runsc's own default. A unix socket is then implemented inside
+/// the sandbox's network stack, so nothing outside it is reachable, which is
+/// what a sandbox with no host directory bound to it needs. `Open` lets it
+/// connect to a socket a mounted host directory holds -- the way a host-side
+/// service is handed to code in the sandbox without giving it a network.
+///
+/// runsc's other two values, `create` and `all`, are deliberately not offered:
+/// they let a sandbox bind a socket on the host's filesystem, and nothing
+/// here needs that.
+///
+/// Whatever is chosen, what a sandbox can actually reach is what its mounts
+/// hold: `Open` in a sandbox with no host directory bound to it reaches
+/// nothing. See `bundle.rs`, which builds that mount table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HostUds {
+    #[default]
+    None,
+    Open,
+}
+
+impl HostUds {
+    /// runsc's value for the flag, or `None` to leave the flag off.
+    fn flag(self) -> Option<&'static str> {
+        match self {
+            HostUds::None => None,
+            HostUds::Open => Some("open"),
+        }
+    }
+}
+
+impl std::str::FromStr for HostUds {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "none" => Ok(HostUds::None),
+            "open" => Ok(HostUds::Open),
+            other => Err(format!("--host-uds takes none or open, not {other:?}")),
+        }
+    }
+}
+
 /// gVisor. The default, and the only backend measured so far.
 ///
 /// `runsc create` + `runsc start` daemonises the sandbox, so it is not a
@@ -129,9 +174,21 @@ pub struct Runsc {
     pub root: PathBuf,
     /// Sandbox logs and the files short commands write their output to.
     pub work_dir: PathBuf,
+    /// This node's answer to the host's unix sockets; see `HostUds`.
+    pub host_uds: HostUds,
 }
 
 impl Runsc {
+    /// The flags every runsc invocation on this node carries.
+    fn command(&self) -> Exec {
+        let mut cmd = Exec::new(&self.bin);
+        cmd.arg("--root").arg(&self.root);
+        if let Some(v) = self.host_uds.flag() {
+            cmd.arg(format!("-host-uds={v}"));
+        }
+        cmd
+    }
+
     /// For runsc commands that leave a long-lived process behind: create,
     /// start, restore.
     ///
@@ -150,9 +207,8 @@ impl Runsc {
             .open(log_path.join(format!("{id}.log")))
             .with_context(|| format!("opening the log for {id}"))?;
 
-        let mut child = Exec::new(&self.bin)
-            .arg("--root")
-            .arg(&self.root)
+        let mut child = self
+            .command()
             .args(args)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
@@ -214,9 +270,8 @@ impl Runsc {
         let stdout_reader = stdout.into_file();
         let stderr_reader = stderr.into_file();
 
-        let mut child = Exec::new(&self.bin)
-            .arg("--root")
-            .arg(&self.root)
+        let mut child = self
+            .command()
             .args(args)
             .stdin(Stdio::null())
             .stdout(stdout_writer)
@@ -381,9 +436,8 @@ impl Backend for Runsc {
         );
         let (of, ef) = (std::fs::File::create(&op)?, std::fs::File::create(&ep)?);
 
-        let mut child = Exec::new(&self.bin)
-            .arg("--root")
-            .arg(&self.root)
+        let mut child = self
+            .command()
             .arg("exec")
             .arg(id)
             .args(args)
@@ -455,6 +509,7 @@ mod tests {
             bin: bin.to_string_lossy().into_owned(),
             root: dir.path().join("root"),
             work_dir: dir.path().to_path_buf(),
+            host_uds: HostUds::None,
         }
     }
 
@@ -462,6 +517,42 @@ mod tests {
         std::fs::read_to_string(dir.path().join("calls"))
             .unwrap()
             .replace('\n', " ")
+    }
+
+    /// `create` and `all` are runsc's, but not ours: they let a sandbox bind
+    /// a socket on the host's filesystem, which nothing here asks for.
+    #[test]
+    fn only_none_and_open_are_accepted() {
+        assert_eq!("none".parse::<HostUds>(), Ok(HostUds::None));
+        assert_eq!("open".parse::<HostUds>(), Ok(HostUds::Open));
+        assert!("create".parse::<HostUds>().is_err());
+        assert!("all".parse::<HostUds>().is_err());
+    }
+
+    /// A sandbox started without the flag reaches no host socket at all, so
+    /// it has to be on runsc's own command line, not merely in the config.
+    #[test]
+    fn the_host_uds_setting_reaches_runsc() {
+        let dir = TempDir::new().unwrap();
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> {}/calls\nexit 0\n",
+            dir.path().display()
+        );
+        let mut sandbox = runsc_script(&dir, &script);
+
+        sandbox.remove("sb1");
+        let off = calls(&dir);
+        std::fs::remove_file(dir.path().join("calls")).unwrap();
+
+        sandbox.host_uds = HostUds::Open;
+        sandbox.remove("sb1");
+        let on = calls(&dir);
+
+        assert!(
+            !off.contains("-host-uds"),
+            "none must leave the flag off: {off}"
+        );
+        assert!(on.contains("-host-uds=open"), "got: {on}");
     }
 
     #[test]

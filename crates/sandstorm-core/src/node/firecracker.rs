@@ -1770,6 +1770,7 @@ mod tests {
         std::fs::write(&tmpl, "disk").unwrap();
         let s = spec(&["app"], &[]);
         let cfg = RuntimeConfig {
+            host_uds: Default::default(),
             work_dir: dir.path().to_path_buf(),
             ..Default::default()
         };

@@ -19,7 +19,7 @@ use std::process::{Command as Exec, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::backend::{Backend, Runsc};
+use super::backend::{Backend, HostUds, Runsc};
 use super::bundle::{self, TemplateSpec, WarmSpec};
 use super::firecracker::{self, Firecracker};
 use super::net::{self, NetConfig};
@@ -117,6 +117,7 @@ pub fn preflight(cfg: &RuntimeConfig, kind: BackendKind) -> Result<String> {
             bin: cfg.runsc.clone(),
             root: cfg.runsc_root.clone(),
             work_dir: cfg.work_dir.clone(),
+            host_uds: cfg.host_uds,
         }),
         BackendKind::Firecracker => {
             let fc = Firecracker {
@@ -148,6 +149,8 @@ pub struct RuntimeConfig {
     pub backend: BackendKind,
     pub runsc: String,
     pub runsc_root: PathBuf,
+    /// What a sandbox may do with the host's unix sockets; see `HostUds`.
+    pub host_uds: HostUds,
     pub firecracker: String,
     /// The guest kernel, an uncompressed vmlinux.
     pub fc_kernel: PathBuf,
@@ -193,6 +196,7 @@ impl Default for RuntimeConfig {
             backend: BackendKind::Runsc,
             runsc: "runsc".into(),
             runsc_root: "/var/run/sandstorm-runsc".into(),
+            host_uds: HostUds::None,
             firecracker: "firecracker".into(),
             fc_kernel: "/var/lib/sandstorm/vmlinux".into(),
             fc_serial_console: false,
@@ -399,6 +403,7 @@ impl Runtime {
                 bin: cfg.runsc.clone(),
                 root: cfg.runsc_root.clone(),
                 work_dir: cfg.work_dir.clone(),
+                host_uds: cfg.host_uds,
             }),
             BackendKind::Firecracker => {
                 let fc = Firecracker {
@@ -2036,6 +2041,7 @@ mod tests {
     #[test]
     fn no_direct_hot_to_detached() {
         let rt = Runtime::new(RuntimeConfig {
+            host_uds: Default::default(),
             work_dir: std::env::temp_dir().join("sandstorm-rt-test"),
             volume_root: std::env::temp_dir().join("sandstorm-rt-test/vol"),
             ..Default::default()
@@ -2143,6 +2149,7 @@ mod backend_tests {
         let rec = Arc::new(Recorder::default());
         let rt = Runtime::with_backend(
             RuntimeConfig {
+                host_uds: Default::default(),
                 work_dir: dir.path().to_path_buf(),
                 volume_root: dir.path().join("volumes"),
                 ..Default::default()
@@ -2167,6 +2174,7 @@ mod backend_tests {
         let rec = Arc::new(Recorder::default());
         let rt = Runtime::with_backend(
             RuntimeConfig {
+                host_uds: Default::default(),
                 work_dir: dir.path().to_path_buf(),
                 volume_root: dir.path().join("volumes"),
                 ..Default::default()
@@ -2209,6 +2217,7 @@ mod backend_tests {
         let rec = Arc::new(Recorder::default());
         let rt = Runtime::with_backend(
             RuntimeConfig {
+                host_uds: Default::default(),
                 work_dir: dir.path().to_path_buf(),
                 volume_root: dir.path().join("volumes"),
                 ..Default::default()
@@ -2318,6 +2327,7 @@ mod backend_tests {
         let rec = Arc::new(Recorder::default());
         let rt = Runtime::with_backend(
             RuntimeConfig {
+                host_uds: Default::default(),
                 work_dir: dir.path().to_path_buf(),
                 volume_root: dir.path().join("volumes"),
                 compress_snapshots: true,
@@ -2361,6 +2371,7 @@ mod backend_tests {
 
         let restarted = Runtime::with_backend(
             RuntimeConfig {
+                host_uds: Default::default(),
                 work_dir: dir.path().to_path_buf(),
                 volume_root: dir.path().join("volumes"),
                 ..Default::default()
@@ -2380,6 +2391,7 @@ mod backend_tests {
         let rec = Arc::new(Recorder::default());
         let rt = Runtime::with_backend(
             RuntimeConfig {
+                host_uds: Default::default(),
                 work_dir: dir.to_path_buf(),
                 volume_root: dir.join("volumes"),
                 ..Default::default()
@@ -2453,6 +2465,7 @@ mod backend_tests {
     fn the_fingerprint_follows_the_backend() {
         let dir = TempDir::new().unwrap();
         let cfg = RuntimeConfig {
+            host_uds: Default::default(),
             work_dir: dir.path().to_path_buf(),
             volume_root: dir.path().join("volumes"),
             ..Default::default()
@@ -2499,6 +2512,7 @@ mod observe_tests {
             bin: "runsc".into(),
             root: td.path().to_path_buf(),
             work_dir: td.path().to_path_buf(),
+            host_uds: HostUds::None,
         };
         runsc.validate(&image).unwrap();
         std::fs::write(image.join("pages_meta.img"), b"m").unwrap();
@@ -2515,6 +2529,7 @@ mod observe_tests {
 
     fn rt(work: &std::path::Path) -> Runtime {
         Runtime::new(RuntimeConfig {
+            host_uds: Default::default(),
             work_dir: work.to_path_buf(),
             volume_root: work.join("volumes"),
             ..Default::default()
@@ -2672,6 +2687,7 @@ mod warm_tests {
 
     fn rt(work: &Path) -> Runtime {
         Runtime::new(RuntimeConfig {
+            host_uds: Default::default(),
             work_dir: work.to_path_buf(),
             volume_root: work.join("volumes"),
             ..Default::default()

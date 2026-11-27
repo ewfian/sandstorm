@@ -26,7 +26,7 @@ mod tags;
 mod wake;
 
 pub use agent::{serve_listen, Identity as AgentIdentity};
-pub use backend::{Backend, Runsc};
+pub use backend::{Backend, HostUds, Runsc};
 pub use bundle::TemplateSpec;
 pub use gateway::{Exposed, Gateway, PORT_HEADER};
 pub use host::{
@@ -1480,6 +1480,7 @@ mod wake_tests {
 
     fn node(dir: &std::path::Path) -> (NodeConfig, Runtime) {
         let runtime = RuntimeConfig {
+            host_uds: Default::default(),
             work_dir: dir.join("work"),
             volume_root: dir.join("volumes"),
             ..Default::default()

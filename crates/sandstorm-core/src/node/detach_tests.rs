@@ -10,6 +10,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = Runtime::new(RuntimeConfig {
+            host_uds: Default::default(),
             work_dir: dir.path().join("work"),
             volume_root: dir.path().join("volumes"),
             ..Default::default()
@@ -559,6 +560,7 @@ impl RestoreFixture {
     fn new(kind: BackendKind) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let cfg = RuntimeConfig {
+            host_uds: Default::default(),
             backend: kind,
             work_dir: dir.path().join("work"),
             volume_root: dir.path().join("volumes"),
