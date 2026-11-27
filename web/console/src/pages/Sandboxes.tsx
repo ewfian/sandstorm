@@ -44,6 +44,18 @@ function TierPill({ t }: { t: Tier }) {
   return <span className="tierpill"><i style={{ background: `var(--${t})` }}></i>{TIER_LABEL[t] || t}</span>;
 }
 
+// What the table says about its cost: the ceiling in force, then what the
+// node last reported using. A sandbox with neither shows a dash rather than
+// a zero, which would read as "free".
+function resources(b: SandboxView): string {
+  const parts: string[] = [];
+  if (b.cpu_limit != null) parts.push(`${b.cpu_limit} core${b.cpu_limit === 1 ? "" : "s"}`);
+  if (b.memory_used_mib != null)
+    parts.push(b.memory_used_mib >= 1024 ? `${(b.memory_used_mib / 1024).toFixed(1)} GiB` : `${b.memory_used_mib} MiB`);
+  if (b.cpu_used_usec != null) parts.push(`${(b.cpu_used_usec / 1e6).toFixed(1)} s CPU`);
+  return parts.length ? parts.join(" · ") : "—";
+}
+
 // What the table says about a sandbox's network.
 function reach(e: Egress): string {
   const n = e.allow?.length || 0;
@@ -202,7 +214,7 @@ export function Sandboxes() {
           <table className="tbl" id="sbTable">
             <thead><tr><th className="ck"><input type="checkbox" aria-label="Select this page" checked={allSel}
               onChange={(e) => { const on = e.target.checked; setSel((s) => { const n = new Set(s); for (const b of rows) if (on) n.add(b.id); else n.delete(b.id); return n; }); }} /></th>
-              <th>Sandbox</th><th>Template</th><th>Node</th><th>Tier</th><th>Reachable on</th><th>Internet</th><th className="r">Last active</th><th className="r"></th></tr></thead>
+              <th>Sandbox</th><th>Template</th><th>Node</th><th>Tier</th><th>Reachable on</th><th>Internet</th><th>Resources</th><th className="r">Last active</th><th className="r"></th></tr></thead>
             <tbody>
               {rows.length ? rows.map((b) => (
                 <tr key={b.id} className={sel.has(b.id) ? "sel" : undefined}>
@@ -214,10 +226,11 @@ export function Sandboxes() {
                   <td>{b.gateway_port ? <span className="id" title={`${b.ip || ""}:${b.port || ""} inside`}>:{b.gateway_port}</span> : <span className="sub">node-local</span>}</td>
                   <td><button type="button" className="linkish" title="Change what it may reach"
                     onClick={() => setNetwork({ title: "Network", intro: `What ${b.id} may reach, from as soon as its node has finished what it is doing.`, path: `/v1/sandboxes/${encodeURIComponent(b.id)}/egress`, egress: b.egress })}>{reach(b.egress)}</button></td>
+                  <td className="muted">{resources(b)}</td>
                   <td className="r">{ago(Math.max(0, nowS - b.last_active_at))}</td>
                   <td className="r"><button type="button" className="kebab" aria-haspopup="menu" aria-expanded={menu?.id === b.id ? true : undefined} aria-label={`Actions for ${b.id}`} onClick={(e) => openMenu(e, b.id)}>⋯</button></td>
                 </tr>
-              )) : <tr><td colSpan={9}><div className="empty">{page.total === 0 && !q && !tier && !node ? "No sandboxes yet. Use “+ New sandbox”, or POST /v1/sandboxes." : "Nothing matches."}</div></td></tr>}
+              )) : <tr><td colSpan={10}><div className="empty">{page.total === 0 && !q && !tier && !node ? "No sandboxes yet. Use “+ New sandbox”, or POST /v1/sandboxes." : "Nothing matches."}</div></td></tr>}
             </tbody>
           </table>
         )}

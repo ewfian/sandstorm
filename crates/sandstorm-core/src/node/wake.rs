@@ -615,6 +615,8 @@ mod tests {
             ip: None,
             net_index: None,
             egress: None,
+            memory_mib: None,
+            cpu_usage_usec: None,
         }
     }
 

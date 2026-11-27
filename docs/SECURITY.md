@@ -55,6 +55,7 @@ These are `sandstormd`'s defaults.
 | Host services on the veth | **dropped** (`INPUT`) | sshd listens on `0.0.0.0`, so it answers on the veth too; only established replies are let back |
 | Cold sandbox ports | Frozen: direct connections are **refused** (`SANDSTORM-COLD`, TCP reset). Snapshotted: no namespace, so unreachable | The HTTP gateway wakes a cold sandbox and retries before forwarding the request |
 | Per-sandbox memory cap | gVisor: none; Firecracker: 512 MiB guest memory by default | `memory_limit_mib` configures the limit; Firecracker adds 64 MiB for the VMM to its cgroup `memory.max` |
+| Per-sandbox CPU cap | none by default | `cpu_limit` (or the template's `cpu_max`) writes `cpu.max` on the sandbox's cgroup — the bundle's OCI resources for gVisor, the cgroup directly for Firecracker |
 | API audit log | **none** | The middleware exists but is not attached to the API router |
 
 Sandbox gateways listen on `0.0.0.0` at their node ports and check

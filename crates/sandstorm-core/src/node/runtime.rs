@@ -539,6 +539,8 @@ impl Runtime {
                 .unwrap_or(false);
             if !running && self.has_snapshot(&id) {
                 found.push(ObservedSandbox {
+                    memory_mib: None,
+                    cpu_usage_usec: None,
                     ip: self.ip_of(&id),
                     net_index: self.net_index_of(&id),
                     egress: Some(self.egress.of(&id)),
@@ -556,6 +558,8 @@ impl Runtime {
             }
             let frozen = self.is_frozen(&id);
             found.push(ObservedSandbox {
+                memory_mib: self.memory_mib(&id),
+                cpu_usage_usec: self.cpu_usage_usec(&id),
                 ip: self.ip_of(&id),
                 net_index: self.net_index_of(&id),
                 egress: Some(self.egress.of(&id)),
@@ -682,6 +686,20 @@ impl Runtime {
             .parse::<u64>()
             .ok()
             .map(|b| b / 1048576)
+    }
+
+    /// CPU time this sandbox has used, in microseconds, from its cgroup's
+    /// `cpu.stat`. Cumulative: the scheduler only ever wants the difference
+    /// between two readings, so nothing here converts it to a rate.
+    pub fn cpu_usage_usec(&self, id: &str) -> Option<u64> {
+        let text = std::fs::read_to_string(self.cgroup_path(id).join("cpu.stat")).ok()?;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            if words.next() == Some("usage_usec") {
+                return words.next()?.parse().ok();
+            }
+        }
+        None
     }
 
     /// Bring a sandbox up from nothing.

@@ -103,6 +103,10 @@ struct VmConfig {
     sandbox_ip: Option<Ipv4Addr>,
     mem_mib: u64,
     vcpus: u8,
+    /// CPU ceiling in cores, from the template. Absent leaves the VM
+    /// unbounded, as every sandbox was before the field existed.
+    #[serde(default)]
+    cpu_max: Option<f64>,
     boot_args: String,
 }
 
@@ -185,7 +189,7 @@ impl Firecracker {
             .append(true)
             .open(logs.join(format!("{id}.log")))?;
 
-        let cg = cgroup(id, cfg.mem_mib + VMM_OVERHEAD_MIB)?;
+        let cg = cgroup(id, cfg.mem_mib + VMM_OVERHEAD_MIB, cfg.cpu_max)?;
         let procs = std::fs::OpenOptions::new()
             .write(true)
             .open(cg.join("cgroup.procs"))
@@ -378,6 +382,7 @@ impl Backend for Firecracker {
 
         let mem_mib = req.spec.memory_max_mib.unwrap_or(DEFAULT_MEM_MIB);
         let cfg = VmConfig {
+            cpu_max: req.spec.cpu_max,
             netns: req
                 .netns
                 .map(|p| p.rsplit('/').next().unwrap_or(p).to_string()),
@@ -1196,7 +1201,7 @@ fn ensure_tap(ns: &str) -> Result<()> {
 /// The sandbox's cgroup, created with its memory ceiling. The same path
 /// runsc's bundle names, so the node's freeze, accounting and kill work on
 /// a VM unchanged.
-fn cgroup(id: &str, max_mib: u64) -> Result<PathBuf> {
+fn cgroup(id: &str, max_mib: u64, cpu_max: Option<f64>) -> Result<PathBuf> {
     let parent = Path::new("/sys/fs/cgroup/sandstorm");
     std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     // Controllers runsc would otherwise have enabled. Already-enabled ones
@@ -1206,6 +1211,13 @@ fn cgroup(id: &str, max_mib: u64) -> Result<PathBuf> {
     std::fs::create_dir_all(&cg)?;
     std::fs::write(cg.join("memory.max"), (max_mib << 20).to_string())
         .with_context(|| format!("setting {}/memory.max", cg.display()))?;
+    if let Some(cores) = cpu_max {
+        // Same quota the gVisor bundle writes: cores over a 100 ms period.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let quota = (cores * 100_000.0).round().max(1.0) as u64;
+        std::fs::write(cg.join("cpu.max"), format!("{quota} 100000"))
+            .with_context(|| format!("setting {}/cpu.max", cg.display()))?;
+    }
     Ok(cg)
 }
 

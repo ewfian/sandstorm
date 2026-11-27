@@ -87,6 +87,8 @@ async fn fake_sync(
                             ip: Some("10.86.0.2".into()),
                             net_index: *net_index,
                             egress: None,
+                            memory_mib: None,
+                            cpu_usage_usec: None,
                         },
                     );
                 }

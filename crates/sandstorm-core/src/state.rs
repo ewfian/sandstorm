@@ -62,6 +62,14 @@ pub struct Sandbox {
     /// denser the node, the more one unbounded sandbox costs everyone on
     /// it.
     pub memory_limit_mib: Option<u64>,
+    /// Per-sandbox CPU ceiling in cores, overriding the template's. Absent
+    /// means unbounded, which is what every sandbox was before the field.
+    pub cpu_limit: Option<f64>,
+    /// Memory the node last reported in use, in MiB. None until a node has
+    /// reported; a snapshot has nothing to read.
+    pub memory_used_mib: Option<u64>,
+    /// CPU time the node last reported, in microseconds. Cumulative.
+    pub cpu_used_usec: Option<u64>,
     /// What it may reach. Resolved at creation, so a later change of the
     /// cluster's default leaves running sandboxes as they are.
     pub egress: Egress,
@@ -265,7 +273,10 @@ impl Store {
                 net_index      INTEGER,
                 ip             TEXT,
                 from_tag       TEXT,
-                memory_limit_mib INTEGER
+                memory_limit_mib INTEGER,
+                cpu_limit       REAL,
+                memory_used_mib INTEGER,
+                cpu_used_usec   INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_sandboxes_node ON sandboxes(node_id);
             CREATE INDEX IF NOT EXISTS idx_sandboxes_tier ON sandboxes(tier);
@@ -375,6 +386,12 @@ impl Store {
             "ALTER TABLE sandboxes ADD COLUMN ip TEXT",
             "ALTER TABLE sandboxes ADD COLUMN from_tag TEXT",
             "ALTER TABLE sandboxes ADD COLUMN memory_limit_mib INTEGER",
+            // CPU ceiling and the node's last usage report, both added
+            // together: one is what an operator asked for, the other is
+            // what the sandbox is actually costing.
+            "ALTER TABLE sandboxes ADD COLUMN cpu_limit REAL",
+            "ALTER TABLE sandboxes ADD COLUMN memory_used_mib INTEGER",
+            "ALTER TABLE sandboxes ADD COLUMN cpu_used_usec INTEGER",
             // The image a template is pulled from, and which attempt at it
             // this is. NULL for one an operator put on the nodes by hand.
             "ALTER TABLE templates ADD COLUMN image TEXT",
@@ -816,8 +833,9 @@ impl Store {
             "INSERT INTO sandboxes
                 (id, node_id, pool, template, tier, token, volume, port,
                  created_at, last_active_at, net_index, from_tag,
-                 memory_limit_mib, gateway_port, egress)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                 memory_limit_mib, gateway_port, egress,
+                 cpu_limit, memory_used_mib, cpu_used_usec)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             params![
                 s.id,
                 s.node_id,
@@ -834,6 +852,9 @@ impl Store {
                 s.memory_limit_mib.map(|v| v as i64),
                 s.gateway_port,
                 egress_json(&s.egress),
+                s.cpu_limit,
+                s.memory_used_mib.map(|v| v as i64),
+                s.cpu_used_usec.map(|v| v as i64),
             ],
         )?;
         Ok(())
@@ -845,7 +866,8 @@ impl Store {
             .query_row(
                 "SELECT id, node_id, pool, template, tier, token, volume, port,
                         created_at, last_active_at, last_error, error_attempts,
-                    net_index, ip, from_tag, memory_limit_mib, gateway_port, egress
+                    net_index, ip, from_tag, memory_limit_mib, gateway_port, egress,
+                    cpu_limit, memory_used_mib, cpu_used_usec
                  FROM sandboxes WHERE id=?1",
                 params![id],
                 Self::row_to_sandbox,
@@ -858,7 +880,8 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, node_id, pool, template, tier, token, volume, port,
                     created_at, last_active_at, last_error, error_attempts,
-                    net_index, ip, from_tag, memory_limit_mib, gateway_port, egress
+                    net_index, ip, from_tag, memory_limit_mib, gateway_port, egress,
+                    cpu_limit, memory_used_mib, cpu_used_usec
              FROM sandboxes ORDER BY created_at",
         )?;
         let rows = stmt
@@ -953,7 +976,8 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, node_id, pool, template, tier, token, volume, port,
                     created_at, last_active_at, last_error, error_attempts,
-                    net_index, ip, from_tag, memory_limit_mib, gateway_port, egress
+                    net_index, ip, from_tag, memory_limit_mib, gateway_port, egress,
+                    cpu_limit, memory_used_mib, cpu_used_usec
              FROM sandboxes WHERE node_id=?1 ORDER BY created_at",
         )?;
         let rows = stmt
@@ -1015,6 +1039,21 @@ impl Store {
     /// Which /30 a new sandbox gets on this node.
     pub fn allocate_net_index(&self, node_id: &str, max: u32) -> Result<Option<u32>> {
         self.allocate_slot("net_index", node_id, 0, max)
+    }
+
+    /// Record the usage a node reported for one sandbox. The master shows
+    /// it; nothing schedules on it yet.
+    pub fn set_sandbox_usage(
+        &self,
+        id: &str,
+        memory_mib: Option<u64>,
+        cpu_usec: Option<u64>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sandboxes SET memory_used_mib=?2, cpu_used_usec=?3 WHERE id=?1",
+            params![id, memory_mib.map(|v| v as i64), cpu_usec.map(|v| v as i64)],
+        )?;
+        Ok(())
     }
 
     /// Record the address the node reported, so callers can reach it.
@@ -1132,7 +1171,8 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, node_id, pool, template, tier, token, volume, port,
                     created_at, last_active_at, last_error, error_attempts,
-                    net_index, ip, from_tag, memory_limit_mib, gateway_port, egress
+                    net_index, ip, from_tag, memory_limit_mib, gateway_port, egress,
+                    cpu_limit, memory_used_mib, cpu_used_usec
              FROM sandboxes
              WHERE last_active_at <= ?1 AND tier != 'detached'
              ORDER BY last_active_at",
@@ -1174,6 +1214,9 @@ impl Store {
                 .get::<_, Option<String>>(17)?
                 .and_then(|v| serde_json::from_str(&v).ok())
                 .unwrap_or_default(),
+            cpu_limit: r.get(18)?,
+            memory_used_mib: r.get::<_, Option<i64>>(19)?.map(|v| v as u64),
+            cpu_used_usec: r.get::<_, Option<i64>>(20)?.map(|v| v as u64),
         })
     }
 
@@ -1603,6 +1646,9 @@ mod tests {
             ip: None,
             from_tag: None,
             memory_limit_mib: None,
+            cpu_limit: None,
+            memory_used_mib: None,
+            cpu_used_usec: None,
             egress: Egress::default(),
             gateway_port: None,
         }

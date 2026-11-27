@@ -110,6 +110,9 @@ mod tests {
                     ip: None,
                     from_tag: None,
                     memory_limit_mib: None,
+                    cpu_limit: None,
+                    memory_used_mib: None,
+                    cpu_used_usec: None,
                     egress: Default::default(),
                 })
                 .unwrap();

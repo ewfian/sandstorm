@@ -127,6 +127,11 @@ export interface SandboxView {
   created_at_unix: number;
   netns?: string;
   memory_limit_mib?: number;
+  cpu_limit?: number;
+  /** In use, as its node last reported it. Absent for a snapshot. */
+  memory_used_mib?: number;
+  /** Cumulative CPU time, in microseconds. */
+  cpu_used_usec?: number;
   egress: Egress;
   volume: string | null;
   port: number | null;

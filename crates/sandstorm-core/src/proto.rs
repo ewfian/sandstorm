@@ -309,6 +309,16 @@ pub struct ObservedSandbox {
     /// them again. Absent from a node too old to have any.
     #[serde(default)]
     pub egress: Option<Egress>,
+    /// Memory in use, in MiB, read from the sandbox's cgroup while it is
+    /// running. None when there is nothing to read: a snapshot, or a node
+    /// too old to report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<u64>,
+    /// CPU time the sandbox has used so far, in microseconds, from the
+    /// cgroup's `cpu.stat`. Cumulative, like a process's CPU clock; callers
+    /// diff two readings for a rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_usage_usec: Option<u64>,
 }
 
 /// What a sandbox may reach beyond its own node. The default, nothing, is

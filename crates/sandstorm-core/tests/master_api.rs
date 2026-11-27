@@ -248,7 +248,7 @@ async fn re_adoption_issues_no_commands() {
         .post(format!("{}/v1/node/poll", h.base))
         .json(&serde_json::json!({
             "node_id": "bm-1",
-            "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None }],
+            "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None, memory_mib: None, cpu_usage_usec: None }],
             "free_memory_mib": 2000, "pressure_some_avg10": 0.0, "hold_ms": 0,
         }))
         .send()
@@ -294,7 +294,7 @@ async fn deleting_a_sandbox_makes_the_node_destroy_it() {
         .post(format!("{}/v1/node/poll", h.base))
         .json(&serde_json::json!({
             "node_id": "bm-1",
-            "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None }],
+            "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None, memory_mib: None, cpu_usage_usec: None }],
             "free_memory_mib": 2000, "pressure_some_avg10": 0.0, "hold_ms": 0,
         }))
         .send()
@@ -339,7 +339,7 @@ async fn touching_a_cold_sandbox_promotes_it_straight_to_hot() {
                 .post(format!("{base}/v1/node/poll"))
                 .json(&serde_json::json!({
                     "node_id": "bm-1",
-                    "observed": [ObservedSandbox { id, tier, serving: false, ip: None, net_index: None, egress: None }],
+                    "observed": [ObservedSandbox { id, tier, serving: false, ip: None, net_index: None, egress: None, memory_mib: None, cpu_usage_usec: None }],
                     "free_memory_mib": 2000, "pressure_some_avg10": 0.0, "hold_ms": 0,
                 }))
                 .send()
@@ -1306,7 +1306,7 @@ mod exec {
                 .post(format!("{base}/v1/node/poll"))
                 .json(&serde_json::json!({
                     "node_id": "bm-1",
-                    "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None }],
+                    "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None, memory_mib: None, cpu_usage_usec: None }],
                     "free_memory_mib": 2000, "pressure_some_avg10": 0.0, "hold_ms": 0,
                 }))
                 .send()
@@ -1372,7 +1372,7 @@ mod exec {
                 .post(format!("{base}/v1/node/poll"))
                 .json(&serde_json::json!({
                     "node_id": "bm-1",
-                    "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None }],
+                    "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None, memory_mib: None, cpu_usage_usec: None }],
                     "free_memory_mib": 2000, "pressure_some_avg10": 0.0, "hold_ms": 0,
                 }))
                 .send().await.unwrap().json().await.unwrap();
@@ -2678,6 +2678,131 @@ async fn a_callers_memory_limit_overrides_the_templates() {
     );
 }
 
+/// The CPU ceiling follows the same path as memory: echoed back, patched
+/// into the node's spec, and absent when the caller did not ask.
+#[tokio::test]
+async fn a_callers_cpu_limit_overrides_the_templates() {
+    let h = start().await;
+    register(&h, "bm-1", "default").await;
+    let c = reqwest::Client::new();
+    c.post(format!("{}/v1/templates", h.base))
+        .json(&serde_json::json!({
+            "name": "python", "rootfs": "rootfs",
+            "spec": { "args": ["/usr/bin/python3", "/app/s.py"], "cpu_max": 2.0 }
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    let asked: serde_json::Value = c
+        .post(format!("{}/v1/sandboxes", h.base))
+        .json(&serde_json::json!({ "template": "python", "cpu_limit": 0.5 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(asked["cpu_limit"], 0.5, "echoed back to the caller");
+
+    let dflt: serde_json::Value = c
+        .post(format!("{}/v1/sandboxes", h.base))
+        .json(&serde_json::json!({ "template": "python" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        dflt.get("cpu_limit").is_none(),
+        "absent means the template's value applies"
+    );
+
+    let resp: PollResponse = c
+        .post(format!("{}/v1/node/poll", h.base))
+        .json(&serde_json::json!({
+            "node_id": "bm-1", "observed": [],
+            "free_memory_mib": 2000, "pressure_some_avg10": 0.0, "hold_ms": 0,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let mut seen = std::collections::HashMap::new();
+    for cmd in &resp.commands {
+        if let sandstorm_core::proto::Command::Create { id, spec, .. } = cmd {
+            seen.insert(id.clone(), spec["cpu_max"].as_f64());
+        }
+    }
+    assert_eq!(
+        seen.get(asked["id"].as_str().unwrap()),
+        Some(&Some(0.5)),
+        "the override must reach the node's spec, not stop at the API"
+    );
+    assert_eq!(
+        seen.get(dflt["id"].as_str().unwrap()),
+        Some(&Some(2.0)),
+        "without an override the template's value is sent unchanged"
+    );
+
+    let bad = c
+        .post(format!("{}/v1/sandboxes", h.base))
+        .json(&serde_json::json!({ "template": "python", "cpu_limit": 0.0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400, "a zero ceiling is refused");
+}
+
+/// What the node reads from a sandbox's cgroup must reach the API, or an
+/// operator has to shell into the node to see what a sandbox costs.
+#[tokio::test]
+async fn a_node_usage_report_reaches_the_sandbox_view() {
+    let h = start().await;
+    register(&h, "bm-1", "default").await;
+    put_template(&h, "python").await;
+    let c = reqwest::Client::new();
+    let created: serde_json::Value = c
+        .post(format!("{}/v1/sandboxes", h.base))
+        .json(&serde_json::json!({ "template": "python" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+    assert!(
+        created.get("memory_used_mib").is_none(),
+        "nothing has reported yet"
+    );
+
+    c.post(format!("{}/v1/node/poll", h.base))
+        .json(&serde_json::json!({
+            "node_id": "bm-1",
+            "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None, memory_mib: Some(300), cpu_usage_usec: Some(1_500_000) }],
+            "free_memory_mib": 2000, "pressure_some_avg10": 0.0, "hold_ms": 0,
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    let got: serde_json::Value = c
+        .get(format!("{}/v1/sandboxes/{id}", h.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(got["memory_used_mib"], 300);
+    assert_eq!(got["cpu_used_usec"], 1_500_000);
+}
+
 /// A snapshot tag that would name a different directory is refused at the
 /// API, not accepted and failed later on a node.
 ///
@@ -2756,6 +2881,8 @@ async fn traffic_at_the_gateway_keeps_a_woken_sandbox_awake() {
                 ip: None,
                 net_index: None,
                 egress: None,
+                memory_mib: None,
+                cpu_usage_usec: None,
             }]
         } else {
             vec![]
@@ -2830,7 +2957,7 @@ async fn traffic_at_the_gateway_keeps_a_woken_sandbox_awake() {
         .post(format!("{}/v1/node/poll", h.base))
         .json(&serde_json::json!({
             "node_id": node,
-            "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Frozen, serving: false, ip: None, net_index: None, egress: None }],
+            "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Frozen, serving: false, ip: None, net_index: None, egress: None, memory_mib: None, cpu_usage_usec: None }],
             "free_memory_mib": 2000, "pressure_some_avg10": 0.0, "hold_ms": 0,
             "traffic": [id],
         }))
@@ -2892,6 +3019,8 @@ async fn gateway_activity_cannot_wake_a_replacement_with_the_same_id() {
                 ip: None,
                 net_index: None,
                 egress: None,
+                memory_mib: None,
+                cpu_usage_usec: None,
             }],
             "free_memory_mib": 2000,
             "pressure_some_avg10": 0.0,
@@ -2976,7 +3105,7 @@ async fn a_wake_reported_out_of_turn_is_adopted_at_once() {
         .post(format!("{}/v1/node/traffic", h.base))
         .json(&serde_json::json!({
             "node_id": "bm-1",
-            "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None }],
+            "observed": [ObservedSandbox { id: id.clone(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress: None, memory_mib: None, cpu_usage_usec: None }],
             "free_memory_mib": 2000, "pressure_some_avg10": 0.0,
             "traffic": [id],
         }))
@@ -3134,7 +3263,7 @@ async fn a_sandbox_a_node_evicted_is_not_asked_back() {
         let base = h.base.clone();
         let body = serde_json::json!({
             "node_id": from,
-            "observed": [ObservedSandbox { id: id.clone(), tier, serving: tier.is_serving(), ip: None, net_index: None, egress: None }],
+            "observed": [ObservedSandbox { id: id.clone(), tier, serving: tier.is_serving(), ip: None, net_index: None, egress: None, memory_mib: None, cpu_usage_usec: None }],
             "free_memory_mib": 2000, "pressure_some_avg10": 0.0, "hold_ms": 0,
             "evicted": evicted,
         });
@@ -3276,6 +3405,8 @@ async fn a_held_back_create_is_never_given_up_on() {
         ip: None,
         net_index: None,
         egress: None,
+        memory_mib: None,
+        cpu_usage_usec: None,
     }]);
     poll(up, serde_json::json!([])).await;
     assert!(
@@ -3605,7 +3736,7 @@ async fn poll_with(h: &Harness, id: &str, egress: Option<Egress>) -> Vec<Command
         .post(format!("{}/v1/node/poll", h.base))
         .json(&serde_json::json!({
             "node_id": "bm-1",
-            "observed": [ObservedSandbox { id: id.to_string(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress }],
+            "observed": [ObservedSandbox { id: id.to_string(), tier: Tier::Hot, serving: true, ip: None, net_index: None, egress, memory_mib: None, cpu_usage_usec: None }],
             "free_memory_mib": 2000, "pressure_some_avg10": 0.0, "hold_ms": 0,
         }))
         .send()

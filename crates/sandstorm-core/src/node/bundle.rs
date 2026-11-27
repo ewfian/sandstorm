@@ -42,6 +42,10 @@ pub struct TemplateSpec {
     /// down, which the density work makes more likely rather than less.
     #[serde(default)]
     pub memory_max_mib: Option<u64>,
+    /// CPU ceiling in cores, e.g. `1.0` or `0.5`. Absent means no CPU
+    /// limit, which is how every sandbox behaved before this existed.
+    #[serde(default)]
+    pub cpu_max: Option<f64>,
     /// How `eval` runs a snippet: these arguments with the code appended.
     /// A template that is not a Python one overrides it.
     #[serde(default = "default_eval_argv")]
@@ -467,6 +471,17 @@ fn oci_spec(
     if let Some(mib) = spec.memory_max_mib {
         resources["memory"] = json!({ "limit": mib * 1024 * 1024 });
     }
+    if let Some(cores) = spec.cpu_max {
+        // A quota is the share of one period a sandbox may use, so cores map
+        // straight onto it at OCI's customary 100 ms period. Below one
+        // microsecond there is nothing to write, hence the floor.
+        if !(cores.is_finite() && cores > 0.0) {
+            bail!("template cpu_max must be positive, got {cores}");
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let quota = (cores * 100_000.0).round().max(1.0) as u64;
+        resources["cpu"] = json!({ "quota": quota, "period": 100_000 });
+    }
 
     Ok(json!({
         "ociVersion": "1.0.2",
@@ -508,6 +523,7 @@ mod tests {
             cwd: None,
             ro_binds: default_ro_binds(),
             memory_max_mib: Some(256),
+            cpu_max: None,
             eval_argv: default_eval_argv(),
             warm: None,
         }
@@ -524,6 +540,21 @@ mod tests {
     fn the_cgroup_is_named_so_freeze_knows_where_to_write() {
         let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None).unwrap();
         assert_eq!(s["linux"]["cgroupsPath"], "/sandstorm/sb1");
+    }
+
+    #[test]
+    fn a_cpu_ceiling_becomes_a_quota() {
+        let mut s = spec();
+        s.cpu_max = Some(0.5);
+        let built = oci_spec("sb1", Path::new("/r"), &s, 1, None, None).unwrap();
+        assert_eq!(
+            built["linux"]["resources"]["cpu"],
+            serde_json::json!({"quota": 50_000, "period": 100_000})
+        );
+        // Unset stays unset, so a template that never asked keeps the old
+        // unbounded behaviour.
+        let plain = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None).unwrap();
+        assert!(plain["linux"]["resources"].get("cpu").is_none());
     }
 
     #[test]
@@ -791,6 +822,7 @@ mod netns_tests {
             cwd: None,
             ro_binds: default_ro_binds(),
             memory_max_mib: None,
+            cpu_max: None,
             eval_argv: default_eval_argv(),
             warm: None,
         }

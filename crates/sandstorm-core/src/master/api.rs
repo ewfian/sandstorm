@@ -2626,6 +2626,11 @@ pub(super) fn diff(st: &St, req: &PollRequest) -> Result<Vec<Command>, ApiErr> {
                 .set_sandbox_ip(&o.id, ip)
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         }
+        // Whatever the node could read from the cgroup, so a caller can see
+        // what each sandbox costs without shelling into the node.
+        store
+            .set_sandbox_usage(&o.id, o.memory_mib, o.cpu_usage_usec)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
 
     let desired = store
@@ -2662,6 +2667,11 @@ pub(super) fn diff(st: &St, req: &PollRequest) -> Result<Vec<Command>, ApiErr> {
                         // sizes.
                         if let (Some(mib), Some(obj)) = (want.memory_limit_mib, v.as_object_mut()) {
                             obj.insert("memory_max_mib".to_string(), serde_json::Value::from(mib));
+                        }
+                        // Same override for CPU: the caller's ceiling wins
+                        // over the template's.
+                        if let (Some(cores), Some(obj)) = (want.cpu_limit, v.as_object_mut()) {
+                            obj.insert("cpu_max".to_string(), serde_json::Value::from(cores));
                         }
                         v
                     }
@@ -2805,6 +2815,16 @@ pub(super) struct SandboxView {
     /// one, absent when the template's applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     memory_limit_mib: Option<u64>,
+    /// CPU ceiling in cores, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu_limit: Option<f64>,
+    /// What the sandbox last reported using, from its node's cgroup reads.
+    /// Absent for a snapshot (nothing is running) and until the first poll.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_used_mib: Option<u64>,
+    /// Cumulative CPU time, in microseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu_used_usec: Option<u64>,
     /// What it may reach.
     egress: Egress,
     volume: Option<String>,
@@ -2844,6 +2864,9 @@ impl From<Sandbox> for SandboxView {
             created_at_unix: s.created_at,
             netns: Some(format!("sandstorm-{}", s.id)),
             memory_limit_mib: s.memory_limit_mib,
+            cpu_limit: s.cpu_limit,
+            memory_used_mib: s.memory_used_mib,
+            cpu_used_usec: s.cpu_used_usec,
             egress: s.egress,
             id: s.id,
             node_id: s.node_id,
@@ -2896,6 +2919,9 @@ pub(super) struct NewSandbox {
     /// v0.5 name, which both SDKs send.
     #[serde(default)]
     memory_limit_mib: Option<u64>,
+    /// Per-sandbox CPU ceiling in cores, overriding the template's.
+    #[serde(default)]
+    cpu_limit: Option<f64>,
     /// What it may reach, in place of the cluster's default.
     #[serde(default)]
     egress: Option<Egress>,
@@ -2951,6 +2977,15 @@ pub(super) async fn create_sandbox(
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiErr> {
     // Removed in v0.6. Named in the refusal with what replaces it, as the
     // RFC's compatibility section requires, rather than ignored.
+    if let Some(cores) = req.cpu_limit {
+        if !(cores.is_finite() && cores > 0.0) {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "cpu_limit must be a positive number of cores",
+            ));
+        }
+    }
+
     if req.live_fork == Some(true) || req.hugepages == Some(true) {
         return Err(err(
             StatusCode::GONE,
@@ -3306,6 +3341,9 @@ pub(super) async fn create_sandbox(
             ip: None,
             from_tag: from_tag.clone(),
             memory_limit_mib: req.memory_limit_mib,
+            cpu_limit: req.cpu_limit,
+            memory_used_mib: None,
+            cpu_used_usec: None,
             gateway_port,
             egress: egress.clone(),
         };

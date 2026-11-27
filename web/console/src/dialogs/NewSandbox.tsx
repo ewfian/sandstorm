@@ -16,6 +16,7 @@ export function NewSandbox({ open, seq, internet: byDefault, onClose, onCreated 
   const [tpls, setTpls] = useState<Option[]>([]), [tpl, setTpl] = useState("");
   const [where, setWhere] = useState("");
   const [port, setPort] = useState("");
+  const [cpu, setCpu] = useState("");
   const [internet, setInternet] = useState("");
   const [err, setErr] = useState<ReactNode>("");
   const [out, setOut] = useState<{ ok: string; token: string } | null>(null);
@@ -32,7 +33,7 @@ export function NewSandbox({ open, seq, internet: byDefault, onClose, onCreated 
       try {
         const list = await api<TemplateEntry[]>("/v1/templates");
         const o = list.length ? list.map((t) => { const n = typeof t === "string" ? t : t.name; return { value: n, label: templateLabel(st.NOW?.nodes || [], n) }; }) : [{ value: "", label: "No templates registered" }];
-        setTpls(o); setTpl(o[0].value); setWhere(""); setInternet("");
+        setTpls(o); setTpl(o[0].value); setWhere(""); setCpu(""); setInternet("");
       } catch (e) { setErr(String((e as Error).message || e)); }
     })();
   }, [seq]);
@@ -43,9 +44,10 @@ export function NewSandbox({ open, seq, internet: byDefault, onClose, onCreated 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setErr(""); setOut(null);
-    const body: { template: string; node_id?: string; backend?: string; port?: number; egress?: { internet: boolean } } = { template: tpl, ...placeBody(where) };
+    const body: { template: string; node_id?: string; backend?: string; port?: number; cpu_limit?: number; egress?: { internet: boolean } } = { template: tpl, ...placeBody(where) };
     if (!body.template) { setErr("Register a template first (POST /v1/templates)."); return; }
     if (port) body.port = Number(port);
+    if (cpu) body.cpu_limit = Number(cpu);
     if (internet) body.egress = { internet: internet === "on" };
     setBusy(true);
     try {
@@ -74,6 +76,7 @@ export function NewSandbox({ open, seq, internet: byDefault, onClose, onCreated 
         <div className="note" hidden={!note}>{note}</div>
         <div className="warn" hidden={!warn}>{warn}</div>
         <label htmlFor="newPort">Port inside the sandbox</label><input id="newPort" type="number" min="1" max="65535" placeholder="the template's default" value={port} onChange={(e) => setPort(e.target.value)} />
+        <label htmlFor="newCpu">CPU limit (cores)</label><input id="newCpu" type="number" min="0.1" step="0.1" placeholder="unlimited, or the template's" value={cpu} onChange={(e) => setCpu(e.target.value)} />
         <label htmlFor="newInternet">Internet</label><Dropdown id="newInternet" options={[{ value: "", label: `The default (${byDefault ? "on" : "off"})` }, { value: "on", label: "On" }, { value: "off", label: "Off" }]} value={internet} onChange={setInternet} />
         <button type="submit" className="go" disabled={busy}>Create it</button>
         <div hidden={!out}>

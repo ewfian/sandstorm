@@ -199,11 +199,11 @@ there, use [`from-image`](#post-v1templatesfrom-image).
 {
   "name": "base",
   "rootfs": "rootfs",
-  "spec": { "args": ["/usr/bin/python3", "/app/srv.py"], "memory_max_mib": 512 }
+  "spec": { "args": ["/usr/bin/python3", "/app/srv.py"], "memory_max_mib": 512, "cpu_max": 1.0 }
 }
 ```
 
-`spec` is kept as given; `args`, `env`, `cwd`, `ro_binds` and `memory_max_mib` are
+`spec` is kept as given; `args`, `env`, `cwd`, `ro_binds`, `memory_max_mib` and `cpu_max` are
 the fields a node reads. Answers `201`.
 
 ### POST /v1/templates/from-image
@@ -220,6 +220,7 @@ need no Docker, and a node that joins later pulls it too.
 | `name` | The template's name |
 | `image` | As for `docker pull`. Docker Hub unless it names a registry |
 | `memory_max_mib` | Memory ceiling. 512 by default |
+| `cpu_max` | CPU ceiling in cores, e.g. `1.0` or `0.5`. Unbounded when absent |
 | `args` | What to run, in place of the image's `Entrypoint` and `Cmd` |
 | `env` | Added to the image's `Env` |
 | `port` | In place of the lowest port the image exposes |
@@ -277,6 +278,7 @@ Start one from a template, or fork from a tag. Exactly one of `template` and
 | `port` | The port the gateway forwards to by default |
 | `volume` | A named volume to attach |
 | `memory_limit_mib` | Memory ceiling, overriding the template's |
+| `cpu_limit` | CPU ceiling in cores, overriding the template's |
 | `egress` | What it may reach, in place of the [default](#egress) |
 | `per_child_netns` | Accepted and ignored: every sandbox has its own namespace |
 
@@ -487,8 +489,11 @@ reports holding it.
 - `gateway_port` is absent when none was free. The sandbox is then reachable only
   from its node.
 - `ip` and `guest_addr` are absent until the node reports them.
-- `snapshot_tag` is the tag it was forked from, and `memory_limit_mib` the override
-  in force, when there is one.
+- `snapshot_tag` is the tag it was forked from, and `memory_limit_mib` / `cpu_limit`
+  the overrides in force, when there are any.
+- `memory_used_mib` and `cpu_used_usec` are the last readings its node reported
+  from the sandbox's cgroup: memory in use and cumulative CPU time. Absent for a
+  snapshot (nothing is running) and until the first report.
 - `last_error` and `error_attempts` say why it is not up, when it is not.
 
 ### Snapshot
