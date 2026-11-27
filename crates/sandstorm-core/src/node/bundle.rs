@@ -204,6 +204,8 @@ pub struct BuildRequest<'a> {
     /// Port inside the sandbox's own namespace.
     pub port: u16,
     pub volume: Option<&'a str>,
+    /// Host directories this sandbox alone gets; see `proto::Mount`.
+    pub mounts: &'a [crate::proto::Mount],
     /// Archive of a previously detached sandbox's upper directory.
     pub restore_from: Option<&'a Path>,
     /// Prepared network namespace to join.
@@ -248,6 +250,7 @@ pub fn build(cfg: &RuntimeConfig, req: &BuildRequest<'_>) -> Result<Layout> {
         spec,
         port,
         volume,
+        mounts,
         restore_from,
         netns,
         sandbox_ip: _,
@@ -276,7 +279,7 @@ pub fn build(cfg: &RuntimeConfig, req: &BuildRequest<'_>) -> Result<Layout> {
         bail!("{id} already has a mounted layer; it cannot be restored over");
     }
 
-    let config = oci_spec(id, &l.merged, spec, port, volume, netns)?;
+    let config = oci_spec(id, &l.merged, spec, port, volume, netns, mounts)?;
     std::fs::write(
         l.bundle.join("config.json"),
         serde_json::to_vec_pretty(&config)?,
@@ -392,6 +395,7 @@ fn oci_spec(
     port: u16,
     volume: Option<&str>,
     netns: Option<&str>,
+    extra: &[crate::proto::Mount],
 ) -> Result<serde_json::Value> {
     let args: Vec<String> = spec
         .args
@@ -447,6 +451,44 @@ fn oci_spec(
         mounts.push(json!({
             "destination": "/workspace", "source": v, "type": "bind",
             "options": ["rbind", "rw", "nosuid", "nodev"]
+        }));
+    }
+
+    // Host directories this sandbox alone gets. Checked here rather than in
+    // the API so a caller and a template answer to the same list: a mount is
+    // a hole in the same wall `ro_binds` is.
+    for m in extra {
+        if let Some(why) = forbidden_bind(&m.source) {
+            bail!(
+                "sandbox asks to mount {}, which is under {why}: that would give it the \
+                 host's own files.",
+                m.source
+            );
+        }
+        let dest = m.destination.as_str();
+        if !dest.starts_with('/') || dest == "/" || dest.contains("..") {
+            bail!("mount destination {dest} must be a plain absolute path");
+        }
+        if dest == "/workspace" || dest.starts_with("/workspace/") {
+            bail!("mount destination {dest} would cover the volume");
+        }
+        if ["/proc", "/sys", "/dev", "/tmp"]
+            .iter()
+            .any(|v| dest == *v || dest.starts_with(&format!("{v}/")))
+        {
+            bail!("mount destination {dest} would cover a filesystem the spec mounts");
+        }
+        if !std::path::Path::new(&m.source).exists() {
+            std::fs::create_dir_all(&m.source)
+                .with_context(|| format!("creating mount source {}", m.source))?;
+        }
+        mounts.push(json!({
+            "destination": dest, "source": m.source, "type": "bind",
+            "options": if m.read_only {
+                json!(["rbind", "ro", "nosuid", "nodev"])
+            } else {
+                json!(["rbind", "rw", "nosuid", "nodev"])
+            },
         }));
     }
 
@@ -531,14 +573,14 @@ mod tests {
 
     #[test]
     fn the_port_reaches_the_command_line() {
-        let s = oci_spec("sb1", Path::new("/r"), &spec(), 19900, None, None).unwrap();
+        let s = oci_spec("sb1", Path::new("/r"), &spec(), 19900, None, None, &[]).unwrap();
         let args: Vec<String> = serde_json::from_value(s["process"]["args"].clone()).unwrap();
         assert_eq!(args[2], "19900", "{{PORT}} must be substituted");
     }
 
     #[test]
     fn the_cgroup_is_named_so_freeze_knows_where_to_write() {
-        let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None).unwrap();
+        let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None, &[]).unwrap();
         assert_eq!(s["linux"]["cgroupsPath"], "/sandstorm/sb1");
     }
 
@@ -546,20 +588,20 @@ mod tests {
     fn a_cpu_ceiling_becomes_a_quota() {
         let mut s = spec();
         s.cpu_max = Some(0.5);
-        let built = oci_spec("sb1", Path::new("/r"), &s, 1, None, None).unwrap();
+        let built = oci_spec("sb1", Path::new("/r"), &s, 1, None, None, &[]).unwrap();
         assert_eq!(
             built["linux"]["resources"]["cpu"],
             serde_json::json!({"quota": 50_000, "period": 100_000})
         );
         // Unset stays unset, so a template that never asked keeps the old
         // unbounded behaviour.
-        let plain = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None).unwrap();
+        let plain = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None, &[]).unwrap();
         assert!(plain["linux"]["resources"].get("cpu").is_none());
     }
 
     #[test]
     fn a_memory_ceiling_reaches_the_spec() {
-        let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None).unwrap();
+        let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None, &[]).unwrap();
         assert_eq!(
             s["linux"]["resources"]["memory"]["limit"],
             256 * 1024 * 1024
@@ -569,7 +611,7 @@ mod tests {
     /// A template must not be able to widen what a sandbox may do.
     #[test]
     fn the_security_relevant_parts_are_not_the_templates_to_choose() {
-        let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None).unwrap();
+        let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None, &[]).unwrap();
         assert_eq!(s["process"]["noNewPrivileges"], true);
         let caps: Vec<String> =
             serde_json::from_value(s["process"]["capabilities"]["effective"].clone()).unwrap();
@@ -588,7 +630,7 @@ mod tests {
 
     #[test]
     fn env_from_the_template_is_added_not_substituted() {
-        let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None).unwrap();
+        let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None, &[]).unwrap();
         let env: Vec<String> = serde_json::from_value(s["process"]["env"].clone()).unwrap();
         assert!(env.iter().any(|e| e.starts_with("PATH=")), "PATH kept");
         assert!(env.contains(&"FOO=bar".to_string()), "template env added");
@@ -605,6 +647,7 @@ mod tests {
             1,
             Some(vol.to_str().unwrap()),
             None,
+            &[],
         )
         .unwrap();
         let mounts: Vec<serde_json::Value> = serde_json::from_value(s["mounts"].clone()).unwrap();
@@ -627,11 +670,79 @@ mod tests {
         }
     }
 
+    /// A caller's own directory, mounted where it asks and read-only unless
+    /// it says otherwise.
+    #[test]
+    fn a_caller_mount_lands_where_it_was_asked_for() {
+        let td = tempfile::TempDir::new().unwrap();
+        let src = td.path().join("share");
+        let asked = crate::proto::Mount {
+            source: src.to_string_lossy().into_owned(),
+            destination: "/run/agent".into(),
+            read_only: true,
+        };
+        let s = oci_spec(
+            "sb1",
+            Path::new("/r"),
+            &spec(),
+            1,
+            None,
+            None,
+            std::slice::from_ref(&asked),
+        )
+        .unwrap();
+        let mounts: Vec<serde_json::Value> = serde_json::from_value(s["mounts"].clone()).unwrap();
+        let got = mounts
+            .iter()
+            .find(|m| m["destination"] == "/run/agent")
+            .expect("the mount is there");
+        assert_eq!(got["source"], asked.source);
+        let opts: Vec<String> = serde_json::from_value(got["options"].clone()).unwrap();
+        assert!(opts.contains(&"ro".to_string()), "read_only is honoured");
+        assert!(src.is_dir(), "a missing source is created");
+    }
+
+    /// The same wall `ro_binds` is checked against, plus the paths the spec
+    /// itself occupies: a mount over the volume or `/proc` is a sandbox that
+    /// will not work, and one over `/etc` is the host's secrets.
+    #[test]
+    fn a_caller_mount_cannot_reach_the_hosts_files_or_the_volume() {
+        for (source, destination) in [
+            ("/etc", "/run/agent"),
+            ("/srv/share", "/workspace"),
+            ("/srv/share", "/workspace/inside"),
+            ("/srv/share", "/proc/x"),
+            ("/srv/share", "/"),
+            ("/srv/share", "/run/../workspace"),
+        ] {
+            let asked = crate::proto::Mount {
+                source: source.into(),
+                destination: destination.into(),
+                read_only: true,
+            };
+            let e = oci_spec(
+                "sb1",
+                Path::new("/r"),
+                &spec(),
+                1,
+                None,
+                None,
+                std::slice::from_ref(&asked),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                e.contains("mount") || e.contains("host's own files"),
+                "{source} -> {destination} was allowed: {e}"
+            );
+        }
+    }
+
     /// Measured on bm before this was fixed: a uid-0 sandbox read the
     /// host's /etc/shadow, /etc/sudoers and /etc/ssh/ssh_host_ed25519_key.
     #[test]
     fn the_host_etc_is_not_bound_by_default() {
-        let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None).unwrap();
+        let s = oci_spec("sb1", Path::new("/r"), &spec(), 1, None, None, &[]).unwrap();
         let mounts: Vec<serde_json::Value> = serde_json::from_value(s["mounts"].clone()).unwrap();
         for m in &mounts {
             let d = m["destination"].as_str().unwrap_or("");
@@ -669,7 +780,7 @@ mod tests {
         ] {
             let mut sp = spec();
             sp.ro_binds = vec![bad.to_string()];
-            let e = oci_spec("sb1", Path::new("/r"), &sp, 1, None, None)
+            let e = oci_spec("sb1", Path::new("/r"), &sp, 1, None, None, &[])
                 .unwrap_err()
                 .to_string();
             assert!(e.contains("host's own files"), "{bad} was allowed: {e}");
@@ -691,7 +802,7 @@ mod tests {
     fn a_template_with_nothing_to_run_is_refused() {
         let mut s = spec();
         s.args.clear();
-        assert!(oci_spec("sb1", Path::new("/r"), &s, 1, None, None).is_err());
+        assert!(oci_spec("sb1", Path::new("/r"), &s, 1, None, None, &[]).is_err());
     }
 
     /// Overlay options are comma and colon separated, so a path carrying
@@ -787,6 +898,7 @@ mod netns_tests {
             1,
             None,
             Some("/var/run/netns/sandstorm-7"),
+            &[],
         )
         .unwrap();
         let ns: Vec<serde_json::Value> =
@@ -802,7 +914,7 @@ mod netns_tests {
     /// one -- never the host's.
     #[test]
     fn without_one_it_still_does_not_share_the_hosts() {
-        let s = oci_spec("sb1", Path::new("/r"), &spec_for_test(), 1, None, None).unwrap();
+        let s = oci_spec("sb1", Path::new("/r"), &spec_for_test(), 1, None, None, &[]).unwrap();
         let ns: Vec<serde_json::Value> =
             serde_json::from_value(s["linux"]["namespaces"].clone()).unwrap();
         let net = ns

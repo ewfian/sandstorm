@@ -39,6 +39,10 @@ pub struct Sandbox {
     pub token: String,
     /// Volume path, the only thing that survives Detached.
     pub volume: Option<String>,
+    /// Host directories this sandbox alone gets; see `proto::Mount`. Kept on
+    /// the row because the create command is re-derived from it, and a
+    /// master restart must not come back without them.
+    pub mounts: Vec<crate::proto::Mount>,
     pub port: Option<u16>,
     /// Host port the node's gateway listens on. `port` is inside the
     /// namespace and may repeat across sandboxes; this one is unique on the
@@ -121,6 +125,10 @@ const E2B_COLS: &str = "id, client_id, template_id, access_token, envd_version, 
 
 fn egress_json(e: &Egress) -> Option<String> {
     (*e != Egress::default()).then(|| serde_json::to_string(e).expect("plain strings and a bool"))
+}
+
+fn mounts_json(m: &[crate::proto::Mount]) -> Option<String> {
+    (!m.is_empty()).then(|| serde_json::to_string(m).expect("plain strings and a bool"))
 }
 
 fn e2b_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<E2bSandbox> {
@@ -276,7 +284,8 @@ impl Store {
                 memory_limit_mib INTEGER,
                 cpu_limit       REAL,
                 memory_used_mib INTEGER,
-                cpu_used_usec   INTEGER
+                cpu_used_usec   INTEGER,
+                mounts          TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_sandboxes_node ON sandboxes(node_id);
             CREATE INDEX IF NOT EXISTS idx_sandboxes_tier ON sandboxes(tier);
@@ -398,6 +407,7 @@ impl Store {
             "ALTER TABLE templates ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0",
             // NULL is closed, which is what a sandbox from before this was.
             "ALTER TABLE sandboxes ADD COLUMN egress TEXT",
+            "ALTER TABLE sandboxes ADD COLUMN mounts TEXT",
             // The branched sandbox's port. Before it, a fork defaulted to
             // 8080 whatever its parent listened on, and a child of one on
             // 8000 never answered.
@@ -834,8 +844,8 @@ impl Store {
                 (id, node_id, pool, template, tier, token, volume, port,
                  created_at, last_active_at, net_index, from_tag,
                  memory_limit_mib, gateway_port, egress,
-                 cpu_limit, memory_used_mib, cpu_used_usec)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                 cpu_limit, memory_used_mib, cpu_used_usec, mounts)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
             params![
                 s.id,
                 s.node_id,
@@ -855,6 +865,7 @@ impl Store {
                 s.cpu_limit,
                 s.memory_used_mib.map(|v| v as i64),
                 s.cpu_used_usec.map(|v| v as i64),
+                mounts_json(&s.mounts),
             ],
         )?;
         Ok(())
@@ -867,7 +878,7 @@ impl Store {
                 "SELECT id, node_id, pool, template, tier, token, volume, port,
                         created_at, last_active_at, last_error, error_attempts,
                     net_index, ip, from_tag, memory_limit_mib, gateway_port, egress,
-                    cpu_limit, memory_used_mib, cpu_used_usec
+                    cpu_limit, memory_used_mib, cpu_used_usec, mounts
                  FROM sandboxes WHERE id=?1",
                 params![id],
                 Self::row_to_sandbox,
@@ -881,7 +892,7 @@ impl Store {
             "SELECT id, node_id, pool, template, tier, token, volume, port,
                     created_at, last_active_at, last_error, error_attempts,
                     net_index, ip, from_tag, memory_limit_mib, gateway_port, egress,
-                    cpu_limit, memory_used_mib, cpu_used_usec
+                    cpu_limit, memory_used_mib, cpu_used_usec, mounts
              FROM sandboxes ORDER BY created_at",
         )?;
         let rows = stmt
@@ -977,7 +988,7 @@ impl Store {
             "SELECT id, node_id, pool, template, tier, token, volume, port,
                     created_at, last_active_at, last_error, error_attempts,
                     net_index, ip, from_tag, memory_limit_mib, gateway_port, egress,
-                    cpu_limit, memory_used_mib, cpu_used_usec
+                    cpu_limit, memory_used_mib, cpu_used_usec, mounts
              FROM sandboxes WHERE node_id=?1 ORDER BY created_at",
         )?;
         let rows = stmt
@@ -1172,7 +1183,7 @@ impl Store {
             "SELECT id, node_id, pool, template, tier, token, volume, port,
                     created_at, last_active_at, last_error, error_attempts,
                     net_index, ip, from_tag, memory_limit_mib, gateway_port, egress,
-                    cpu_limit, memory_used_mib, cpu_used_usec
+                    cpu_limit, memory_used_mib, cpu_used_usec, mounts
              FROM sandboxes
              WHERE last_active_at <= ?1 AND tier != 'detached'
              ORDER BY last_active_at",
@@ -1217,6 +1228,10 @@ impl Store {
             cpu_limit: r.get(18)?,
             memory_used_mib: r.get::<_, Option<i64>>(19)?.map(|v| v as u64),
             cpu_used_usec: r.get::<_, Option<i64>>(20)?.map(|v| v as u64),
+            mounts: r
+                .get::<_, Option<String>>(21)?
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_default(),
         })
     }
 
@@ -1637,6 +1652,7 @@ mod tests {
             tier: Tier::Hot,
             token: "deadbeef".into(),
             volume: None,
+            mounts: vec![],
             port: Some(19800),
             created_at: t,
             last_active_at: t,

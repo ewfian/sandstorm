@@ -392,6 +392,26 @@ pub struct PollResponse {
     pub commands: Vec<Command>,
 }
 
+/// A host directory the caller wants inside one sandbox, at a path of its
+/// choosing.
+///
+/// The volume is the mount the platform itself owns: one per sandbox, at
+/// `/workspace`, writable, and the thing that survives a tier change. This is
+/// for everything else -- a directory that belongs to one sandbox rather than
+/// to every sandbox of a template, which is all `ro_binds` can express.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mount {
+    /// Host path. Refused if it is one the platform keeps to itself, by the
+    /// same list `ro_binds` is checked against.
+    pub source: String,
+    /// Where it appears inside the sandbox. Absolute, and not `/`,
+    /// `/workspace`, or one of the virtual filesystems the spec mounts.
+    pub destination: String,
+    /// Spelled out rather than defaulted: whether the sandbox may write it is
+    /// the caller's decision, and a default would make it someone's accident.
+    pub read_only: bool,
+}
+
 /// A command the node should run once, as opposed to a tier the master
 /// wants it to reach.
 ///
@@ -418,6 +438,9 @@ pub enum Command {
         /// has its own network namespace, so two may both use 8080.
         port: u16,
         volume: Option<String>,
+        /// Host directories this sandbox alone gets, where the caller asks.
+        #[serde(default)]
+        mounts: Vec<Mount>,
         /// Slot in the node's address plan, which fixes the sandbox's IP.
         net_index: Option<u32>,
         /// Fork from this tag's checkpoint instead of starting cold. One

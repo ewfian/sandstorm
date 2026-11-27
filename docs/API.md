@@ -277,6 +277,7 @@ Start one from a template, or fork from a tag. Exactly one of `template` and
 | `backend` | Only on nodes running `gvisor` or `firecracker`. For a template |
 | `port` | The port the gateway forwards to by default |
 | `volume` | A named volume to attach |
+| `mounts` | Host directories this sandbox alone gets: `[{ source, destination, read_only }]`. Checked against the same list `ro_binds` is, and refused if the destination is the volume, a virtual filesystem, or not absolute |
 | `memory_limit_mib` | Memory ceiling, overriding the template's |
 | `cpu_limit` | CPU ceiling in cores, overriding the template's |
 | `egress` | What it may reach, in place of the [default](#egress) |

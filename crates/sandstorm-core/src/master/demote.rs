@@ -100,6 +100,7 @@ mod tests {
                     tier: Tier::Hot,
                     token: "sandbox-token".into(),
                     volume: None,
+                    mounts: vec![],
                     port: None,
                     gateway_port: None,
                     created_at: now,

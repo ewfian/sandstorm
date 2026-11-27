@@ -2703,6 +2703,7 @@ pub(super) fn diff(st: &St, req: &PollRequest) -> Result<Vec<Command>, ApiErr> {
                     spec,
                     port: want.port.unwrap_or(DEFAULT_SANDBOX_PORT),
                     volume: want.volume.clone(),
+                    mounts: want.mounts.clone(),
                     net_index: want.net_index,
                     from_tag: want.from_tag.clone(),
                     gateway_port: want.gateway_port,
@@ -2913,6 +2914,11 @@ pub(super) struct NewSandbox {
     backend: Option<String>,
     #[serde(default)]
     volume: Option<String>,
+    /// Host directories this sandbox alone gets, mounted where the caller
+    /// asks. Checked by the node that mounts them, with the same list
+    /// `ro_binds` is checked against.
+    #[serde(default)]
+    mounts: Vec<crate::proto::Mount>,
     #[serde(default)]
     port: Option<u16>,
     /// Per-sandbox memory ceiling in MiB, overriding the template's. The
@@ -3332,6 +3338,7 @@ pub(super) async fn create_sandbox(
             tier: Tier::Hot,
             token: random_token(),
             volume: req.volume.clone(),
+            mounts: req.mounts.clone(),
             port,
             created_at: t,
             last_active_at: t,

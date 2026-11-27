@@ -1780,6 +1780,7 @@ mod tests {
             spec: &s,
             port: 8000,
             volume: None,
+            mounts: &[],
             restore_from: None,
             netns: Some("/var/run/netns/sst-sb1"),
             sandbox_ip: Some(Ipv4Addr::new(10, 86, 0, 2)),

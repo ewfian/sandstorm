@@ -645,6 +645,7 @@ impl RestoreFixture {
             spec: &serde_json::json!({"args": ["app"], "ro_binds": []}),
             port: 8080,
             volume: None,
+            mounts: &[],
             net_index: None,
             from_tag: None,
             gateway_port: None,
